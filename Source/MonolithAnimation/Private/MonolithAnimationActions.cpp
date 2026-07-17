@@ -1313,7 +1313,10 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Optional(TEXT("auto_map"), TEXT("string"), TEXT("Chain auto-map mode for seeded ops: 'fuzzy' (default) or 'exact'"), TEXT("fuzzy"))
 			.Build());
 	Registry.RegisterAction(TEXT("animation"), TEXT("batch_retarget_animations"),
-		TEXT("Duplicate and retarget a list of animation assets cross-skeleton using an IK Retargeter. Outputs new clips bound to the target skeleton into output_folder."),
+		TEXT("Duplicate and retarget a list of animation assets cross-skeleton using an IK Retargeter. Outputs new clips bound to the target skeleton into output_folder. "
+		     "Preconditions are validated first (target IK Rig retarget root must be set via IKRigController.set_retarget_root — distinct from set_retarget_root_settings, which writes the Pelvis-Motion op). "
+		     "A chain *mapping* is not per-chain FK *settings*: a fresh retargeter must be seeded (create it with both rigs, or run_op_initial_setup on the FK Chains op) or the bake is frozen. "
+		     "The output is checked for a static (frozen) bake and the action fails loudly if the retargeter transferred no motion."),
 		FMonolithActionHandler::CreateStatic(&HandleBatchRetargetAnimations),
 		FParamSchemaBuilder()
 			.RequiredAssetPath(TEXT("retargeter_path"), TEXT("IK Retargeter asset path"))
@@ -1326,7 +1329,7 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Optional(TEXT("search"), TEXT("string"), TEXT("Substring to search for in source names (replaced with 'replace')"))
 			.Optional(TEXT("replace"), TEXT("string"), TEXT("Replacement for the 'search' substring"))
 			.Optional(TEXT("include_referenced"), TEXT("bool"), TEXT("Also retarget assets referenced by the inputs (default: false)"), TEXT("false"))
-			.Optional(TEXT("overwrite"), TEXT("bool"), TEXT("Overwrite existing output files instead of creating uniquely-named copies (default: false)"), TEXT("false"))
+			.Optional(TEXT("overwrite"), TEXT("bool"), TEXT("Overwrite existing output files instead of creating uniquely-named copies (default: false). Stale outputs are deleted before the run — the engine's mid-run force-delete path (which crashed the editor) is never taken."), TEXT("false"))
 			.Optional(TEXT("auto_map"), TEXT("string"), TEXT("Chain auto-map mode if ops must be seeded on run: 'fuzzy' (default) or 'exact'"), TEXT("fuzzy"))
 			.Build());
 
@@ -11071,6 +11074,48 @@ static EAutoMapChainType ParseAutoMapType(const TSharedPtr<FJsonObject>& Params)
 	return EAutoMapChainType::Fuzzy;
 }
 
+// Static-bake tripwire: measure how much a clip actually moves over time. Samples
+// up to MaxBones non-root bones at NumSamples evenly-spaced times and returns the
+// largest angular spread (degrees) any single bone exhibits across those samples.
+// A value near zero means the clip is frozen (every frame identical) — the
+// signature of a retargeter that wrote a static pose instead of transferring
+// motion. Skeleton-agnostic: it samples the clip's own bones, so it works
+// regardless of the source/target skeleton. (Same primitive the F17 clip-varies
+// probe uses: UAnimationBlueprintLibrary::GetBonePoseForTime.)
+static double SampleClipMaxAngularSpreadDegrees(UAnimSequence* Seq, int32 MaxBones = 12, int32 NumSamples = 5)
+{
+	if (!Seq) return 0.0;
+	USkeleton* Skel = Seq->GetSkeleton();
+	if (!Skel) return 0.0;
+	const FReferenceSkeleton& Ref = Skel->GetReferenceSkeleton();
+	const int32 NumBones = Ref.GetNum();
+	const float Len = Seq->GetPlayLength();
+	if (NumBones <= 1 || Len <= 0.0f || NumSamples < 2) return 0.0;
+
+	double MaxSpread = 0.0;
+	// Skip bone 0 (root): root motion may translate the root without rotating it,
+	// so a locomotion clip can have a static root in local space. Limb bones carry
+	// the pose motion we care about here.
+	const int32 BoneLimit = FMath::Min(NumBones, MaxBones + 1);
+	for (int32 BoneIdx = 1; BoneIdx < BoneLimit; ++BoneIdx)
+	{
+		const FName BoneName = Ref.GetBoneName(BoneIdx);
+		FQuat FirstQuat = FQuat::Identity;
+		double BoneSpread = 0.0;
+		for (int32 SampleIdx = 0; SampleIdx < NumSamples; ++SampleIdx)
+		{
+			const float T = Len * (static_cast<float>(SampleIdx) / static_cast<float>(NumSamples - 1));
+			FTransform Pose = FTransform::Identity;
+			UAnimationBlueprintLibrary::GetBonePoseForTime(Seq, BoneName, T, /*bExtractRootMotion=*/false, Pose);
+			const FQuat Q = Pose.GetRotation();
+			if (SampleIdx == 0) { FirstQuat = Q; }
+			else { BoneSpread = FMath::Max(BoneSpread, static_cast<double>(FMath::RadiansToDegrees(Q.AngularDistance(FirstQuat)))); }
+		}
+		MaxSpread = FMath::Max(MaxSpread, BoneSpread);
+	}
+	return MaxSpread;
+}
+
 FMonolithActionResult FMonolithAnimationActions::HandleCreateIKRetargeter(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath = Params->GetStringField(TEXT("asset_path"));
@@ -11207,6 +11252,27 @@ FMonolithActionResult FMonolithAnimationActions::HandleSetRetargeterRigs(const T
 	return FMonolithActionResult::Success(Root);
 }
 
+// batch_retarget_animations — duplicate + cross-skeleton retarget a set of clips.
+//
+// Two hazards this handler guards against (both cost real debugging time):
+//
+//  1. OVERWRITE / ACCESS-VIOLATION. Passing overwrite:true against outputs that
+//     already exist used to crash the editor. Epic's overwrite path
+//     (UIKRetargetBatchOperation::OverwriteExistingAssets) force-deletes the stale
+//     output package *while the batch run is still iterating* IKRigEditor's asset
+//     containers — mutating a container mid-ranged-for ("Container has changed
+//     during ranged-for iteration", SparseArray.h) and then dereferencing freed
+//     memory (EXCEPTION_ACCESS_VIOLATION). We defuse it by deleting stale outputs
+//     up front (below) and never letting the engine take its mid-run force-delete
+//     path (Context.bOverwriteExistingFiles stays false).
+//
+//  2. STATIC / FROZEN BAKE. A retargeter with an empty or mis-seeded op stack, or
+//     a target rig with no per-chain FK settings, still "succeeds" but writes a
+//     frozen pose. NOTE: a chain *mapping* (source->target chain pairing) is NOT
+//     the same as per-chain FK *settings* — a mapping with no settings transfers
+//     nothing. Post-bake we measure whether the first output clip actually moves;
+//     if it is frozen while the source animates, we fail loudly instead of
+//     returning a silent "success".
 FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(const TSharedPtr<FJsonObject>& Params)
 {
 	FString RetargeterPath = Params->GetStringField(TEXT("retargeter_path"));
@@ -11232,6 +11298,28 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 		SeedRetargeterDefaultOps(C, ParseAutoMapType(Params));
 		Retargeter->MarkPackageDirty();
 		bOpsSeededOnRun = true;
+	}
+
+	// Precondition: if the retargeter has a target IK Rig assigned, that rig must
+	// have a retarget root (pelvis) set — the Pelvis-Motion op resolves the pelvis
+	// from it, and without it the bake produces broken/frozen motion. Fail early
+	// with an actionable error that names the exact fixing call. (A missing target
+	// rig entirely is NOT rejected here — that state falls through to the
+	// static-bake tripwire below, which reports the frozen result concretely.)
+	if (const UIKRigDefinition* TargetIKRig = C->GetIKRig(ERetargetSourceOrTarget::Target))
+	{
+		if (const UIKRigController* TargetRigController = UIKRigController::GetController(TargetIKRig))
+		{
+			if (TargetRigController->GetRetargetRoot().IsNone())
+			{
+				return FMonolithActionResult::Error(FString::Printf(TEXT(
+					"Target IK Rig '%s' has no retarget root set — batch retarget cannot resolve the pelvis. "
+					"Set it via IKRigController.set_retarget_root (the target rig's retarget-root bone, e.g. 'pelvis'). "
+					"NOTE: set_retarget_root_settings is a DIFFERENT field — it writes the Pelvis-Motion *op* "
+					"settings on the retargeter, not the IK Rig's retarget root."),
+					*TargetIKRig->GetPathName()));
+			}
+		}
 	}
 
 	// Resolve source/target meshes — explicit param wins, else fall back to the
@@ -11308,8 +11396,15 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 
 	bool bIncludeRef = false;
 	if (Params->TryGetBoolField(TEXT("include_referenced"), bIncludeRef)) Context.bIncludeReferencedAssets = bIncludeRef;
+
+	// Read overwrite intent, but do NOT hand it to the engine. Context.bOverwriteExistingFiles
+	// stays false; we handle overwrite ourselves (pre-delete, below). Epic's overwrite path
+	// (OverwriteExistingAssets -> ObjectTools::ForceDeleteObjects) runs INSIDE the batch while
+	// IKRigEditor is still iterating asset containers, mutating a container mid-ranged-for and
+	// then dereferencing freed memory (the AV). Deleting stale outputs before the run removes
+	// the name collision entirely, so that unsafe engine path is never taken.
 	bool bOverwrite = false;
-	if (Params->TryGetBoolField(TEXT("overwrite"), bOverwrite)) Context.bOverwriteExistingFiles = bOverwrite;
+	Params->TryGetBoolField(TEXT("overwrite"), bOverwrite);
 
 	if (!Context.IsValid())
 	{
@@ -11329,7 +11424,25 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 		}
 	}
 
+	// OVERWRITE HANDLING (load-bearing crash fix): when overwrite:true, delete any
+	// pre-existing output assets HERE — outside the batch run — so the engine never
+	// takes its mid-iteration force-delete path. With the collisions gone, RunRetarget
+	// creates the outputs fresh under their exact names.
+	TArray<FString> OverwrittenPaths;
+	if (bOverwrite)
+	{
+		for (const FString& Expected : ExpectedPaths)
+		{
+			const FString PackagePath = Expected.Contains(TEXT(".")) ? Expected.Left(Expected.Find(TEXT("."))) : Expected;
+			if (UEditorAssetLibrary::DoesAssetExist(PackagePath) && UEditorAssetLibrary::DeleteAsset(PackagePath))
+			{
+				OverwrittenPaths.Add(PackagePath);
+			}
+		}
+	}
+
 	// Run the synchronous batch retarget (uses FScopedSlowTask internally).
+	// Context.bOverwriteExistingFiles is deliberately left false (see note above).
 	UIKRetargetBatchOperation* BatchOp = NewObject<UIKRetargetBatchOperation>(GetTransientPackage());
 	BatchOp->RunRetarget(Context);
 
@@ -11345,6 +11458,37 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 		}
 	}
 
+	// STATIC-BAKE TRIPWIRE: RunRetarget never errors on a mis-seeded / empty op stack —
+	// it just writes a frozen pose. Measure whether the first output actually moves; if
+	// it is frozen while the source clearly animates, the bake is wrong even though the
+	// run "succeeded". Fail loudly instead of returning a silent frozen success.
+	if (CreatedPaths.Num() > 0 && AssetsToRetarget.Num() > 0)
+	{
+		UAnimSequence* FirstOutput = FMonolithAssetUtils::LoadAssetByPath<UAnimSequence>(CreatedPaths[0]);
+		UAnimSequence* FirstSource = Cast<UAnimSequence>(AssetsToRetarget[0].Get());
+		if (FirstOutput && FirstSource)
+		{
+			const double OutputSpreadDeg = SampleClipMaxAngularSpreadDegrees(FirstOutput);
+			const double SourceSpreadDeg = SampleClipMaxAngularSpreadDegrees(FirstSource);
+			// Only meaningful when the source genuinely animates. Output frozen while
+			// source moves == static bake.
+			constexpr double SourceMovesThresholdDeg = 2.0;
+			constexpr double OutputFrozenThresholdDeg = 0.1;
+			if (SourceSpreadDeg > SourceMovesThresholdDeg && OutputSpreadDeg < OutputFrozenThresholdDeg)
+			{
+				return FMonolithActionResult::Error(FString::Printf(TEXT(
+					"Retargeter produced a STATIC bake — output '%s' is frozen "
+					"(max bone motion %.4f deg over time) while source '%s' animates (%.2f deg). "
+					"The retarget wrote a static pose instead of transferring motion — check the "
+					"retargeter op stack / FK chain settings. A fresh retargeter must be seeded: "
+					"create it with BOTH IK rigs assigned (auto-seeds + auto-maps), or run "
+					"run_op_initial_setup on the FK Chains op. NOTE: a chain *mapping* is not the "
+					"same as per-chain FK *settings* — a mapping with no settings transfers nothing."),
+					*CreatedPaths[0], OutputSpreadDeg, *FirstSource->GetPathName(), SourceSpreadDeg));
+			}
+		}
+	}
+
 	TSharedPtr<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetStringField(TEXT("retargeter_path"), RetargeterPath);
 	Root->SetStringField(TEXT("output_folder"), OutputFolder);
@@ -11352,6 +11496,7 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 	Root->SetStringField(TEXT("target_mesh"), TargetMesh->GetPathName());
 	Root->SetNumberField(TEXT("requested_count"), AssetsToRetarget.Num());
 	Root->SetNumberField(TEXT("created_count"), CreatedPaths.Num());
+	Root->SetNumberField(TEXT("overwritten_count"), OverwrittenPaths.Num());
 	Root->SetBoolField(TEXT("ops_seeded_on_run"), bOpsSeededOnRun);
 	Root->SetNumberField(TEXT("retarget_op_count"), C->GetNumRetargetOps());
 

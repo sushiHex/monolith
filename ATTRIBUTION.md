@@ -49,12 +49,18 @@ Hardening of `animation.batch_retarget_animations`
   container mid-`ranged-for` (`SparseArray.h` "Container has changed during ranged-for
   iteration" ensure) and then dereferencing freed memory. The fork deletes stale outputs
   **before** the run and leaves `Context.bOverwriteExistingFiles = false`, so the engine never
-  takes its unsafe mid-run force-delete path.
+  takes its unsafe mid-run force-delete path. A pre-delete that *fails* (output open in an
+  editor tab, read-only, or checked out) is surfaced as a structured error rather than
+  swallowed, so the run can't silently bake to a uniquified `Name_1` beside the stale asset.
 - **Precondition validation.** The target IK Rig's retarget root must be set; the failure
-  names the exact fix (`IKRigController.set_retarget_root`) and disambiguates it from the
-  unrelated `set_retarget_root_settings` (Pelvis-Motion op) field.
-- **Static-bake tripwire.** After the bake, the first output clip is sampled; if it is frozen
-  while the source animates, the action fails loudly instead of returning a silent "success".
+  names the real remediation — recreate the target IK Rig via `create_ik_rig` with its
+  `pelvis_bone` parameter, since the retarget root is only settable at rig creation (there
+  is no post-creation action that sets it).
+- **Static-bake tripwire.** After the bake, each created output is paired to the source that
+  produced it and sampled across its full (non-root) bone set; only a *globally* frozen
+  output — static while its own source animates — fails loudly. Partial retargets that move
+  a subset of bones (e.g. arms-only) still pass. The sampler uses the non-deprecated
+  `UAnimPoseExtensions` batched interval path.
 - **Docstring.** Documents that a chain *mapping* is not per-chain FK *settings*, and the
   overwrite hazard.
 

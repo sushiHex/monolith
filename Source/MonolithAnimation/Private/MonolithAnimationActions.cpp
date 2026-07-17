@@ -1314,7 +1314,7 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Build());
 	Registry.RegisterAction(TEXT("animation"), TEXT("batch_retarget_animations"),
 		TEXT("Duplicate and retarget a list of animation assets cross-skeleton using an IK Retargeter. Outputs new clips bound to the target skeleton into output_folder. "
-		     "Preconditions are validated first (target IK Rig retarget root must be set via IKRigController.set_retarget_root — distinct from set_retarget_root_settings, which writes the Pelvis-Motion op). "
+		     "Preconditions are validated first: the target IK Rig's retarget root must be set, which is only settable at rig creation via create_ik_rig's 'pelvis_bone' parameter. "
 		     "A chain *mapping* is not per-chain FK *settings*: a fresh retargeter must be seeded (create it with both rigs, or run_op_initial_setup on the FK Chains op) or the bake is frozen. "
 		     "The output is checked for a static (frozen) bake and the action fails loudly if the retargeter transferred no motion."),
 		FMonolithActionHandler::CreateStatic(&HandleBatchRetargetAnimations),
@@ -11075,14 +11075,18 @@ static EAutoMapChainType ParseAutoMapType(const TSharedPtr<FJsonObject>& Params)
 }
 
 // Static-bake tripwire: measure how much a clip actually moves over time. Samples
-// up to MaxBones non-root bones at NumSamples evenly-spaced times and returns the
-// largest angular spread (degrees) any single bone exhibits across those samples.
-// A value near zero means the clip is frozen (every frame identical) — the
-// signature of a retargeter that wrote a static pose instead of transferring
-// motion. Skeleton-agnostic: it samples the clip's own bones, so it works
-// regardless of the source/target skeleton. (Same primitive the F17 clip-varies
-// probe uses: UAnimationBlueprintLibrary::GetBonePoseForTime.)
-static double SampleClipMaxAngularSpreadDegrees(UAnimSequence* Seq, int32 MaxBones = 12, int32 NumSamples = 5)
+// EVERY non-root bone (up to a generous cap) at NumSamples evenly-spaced times and
+// returns the largest angular spread (degrees) any single bone exhibits across those
+// samples. A value near zero means the clip is GLOBALLY frozen (every frame identical
+// on every bone) — the signature of a retargeter that wrote a static pose instead of
+// transferring motion. Sampling the FULL bone set (not just the first few proximal
+// bones) is what keeps a partial / arms-only retarget from being mis-flagged: as long
+// as SOME bone moves, the clip is not static. Skeleton-agnostic: it samples the clip's
+// own bones, so it works regardless of the source/target skeleton and sidesteps any
+// source/target bone-ordering mismatch. Uses the batched, non-deprecated
+// UAnimPoseExtensions interval path (one eval extracts all bones per time sample) —
+// the same pose API the rest of this file uses (GetAnimPoseAtTimeIntervals/GetBonePose).
+static double SampleClipMaxAngularSpreadDegrees(UAnimSequence* Seq, int32 MaxBones = 512, int32 NumSamples = 5)
 {
 	if (!Seq) return 0.0;
 	USkeleton* Skel = Seq->GetSkeleton();
@@ -11092,24 +11096,43 @@ static double SampleClipMaxAngularSpreadDegrees(UAnimSequence* Seq, int32 MaxBon
 	const float Len = Seq->GetPlayLength();
 	if (NumBones <= 1 || Len <= 0.0f || NumSamples < 2) return 0.0;
 
+	// Evaluate ALL poses in one batched call (raw local-space bone transforms). Root
+	// motion is irrelevant here — we compare each bone's LOCAL rotation to itself over
+	// time, which is unaffected by where the root is placed in the world.
+	TArray<double> Times;
+	Times.Reserve(NumSamples);
+	for (int32 SampleIdx = 0; SampleIdx < NumSamples; ++SampleIdx)
+	{
+		Times.Add(static_cast<double>(Len * (static_cast<float>(SampleIdx) / static_cast<float>(NumSamples - 1))));
+	}
+
+	FAnimPoseEvaluationOptions EvalOptions;
+	EvalOptions.EvaluationType = EAnimDataEvalType::Raw;
+	EvalOptions.bShouldRetarget = false;
+	EvalOptions.bExtractRootMotion = false;
+	EvalOptions.bIncorporateRootMotionIntoPose = false;
+	EvalOptions.OptionalSkeletalMesh = nullptr;
+	EvalOptions.bRetrieveAdditiveAsFullPose = true;
+	EvalOptions.bEvaluateCurves = false;
+
+	TArray<FAnimPose> Poses;
+	UAnimPoseExtensions::GetAnimPoseAtTimeIntervals(Seq, Times, EvalOptions, Poses);
+	if (Poses.Num() < NumSamples) return 0.0;
+
 	double MaxSpread = 0.0;
-	// Skip bone 0 (root): root motion may translate the root without rotating it,
-	// so a locomotion clip can have a static root in local space. Limb bones carry
-	// the pose motion we care about here.
+	// Skip bone 0 (root): root motion may translate the root without rotating it, so a
+	// locomotion clip can have a static root in local space. Sample every OTHER bone
+	// (capped) so a partial retarget that only moves distal bones still registers motion.
 	const int32 BoneLimit = FMath::Min(NumBones, MaxBones + 1);
 	for (int32 BoneIdx = 1; BoneIdx < BoneLimit; ++BoneIdx)
 	{
 		const FName BoneName = Ref.GetBoneName(BoneIdx);
-		FQuat FirstQuat = FQuat::Identity;
+		const FQuat FirstQuat = UAnimPoseExtensions::GetBonePose(Poses[0], BoneName, EAnimPoseSpaces::Local).GetRotation();
 		double BoneSpread = 0.0;
-		for (int32 SampleIdx = 0; SampleIdx < NumSamples; ++SampleIdx)
+		for (int32 SampleIdx = 1; SampleIdx < NumSamples; ++SampleIdx)
 		{
-			const float T = Len * (static_cast<float>(SampleIdx) / static_cast<float>(NumSamples - 1));
-			FTransform Pose = FTransform::Identity;
-			UAnimationBlueprintLibrary::GetBonePoseForTime(Seq, BoneName, T, /*bExtractRootMotion=*/false, Pose);
-			const FQuat Q = Pose.GetRotation();
-			if (SampleIdx == 0) { FirstQuat = Q; }
-			else { BoneSpread = FMath::Max(BoneSpread, static_cast<double>(FMath::RadiansToDegrees(Q.AngularDistance(FirstQuat)))); }
+			const FQuat Q = UAnimPoseExtensions::GetBonePose(Poses[SampleIdx], BoneName, EAnimPoseSpaces::Local).GetRotation();
+			BoneSpread = FMath::Max(BoneSpread, static_cast<double>(FMath::RadiansToDegrees(Q.AngularDistance(FirstQuat))));
 		}
 		MaxSpread = FMath::Max(MaxSpread, BoneSpread);
 	}
@@ -11314,9 +11337,9 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 			{
 				return FMonolithActionResult::Error(FString::Printf(TEXT(
 					"Target IK Rig '%s' has no retarget root set — batch retarget cannot resolve the pelvis. "
-					"Set it via IKRigController.set_retarget_root (the target rig's retarget-root bone, e.g. 'pelvis'). "
-					"NOTE: set_retarget_root_settings is a DIFFERENT field — it writes the Pelvis-Motion *op* "
-					"settings on the retargeter, not the IK Rig's retarget root."),
+					"The retarget root is set ONLY at rig creation: recreate this target IK Rig via create_ik_rig "
+					"with its 'pelvis_bone' parameter set to the retarget-root bone (e.g. 'pelvis'). "
+					"There is no post-creation action to set the retarget root."),
 					*TargetIKRig->GetPathName()));
 			}
 		}
@@ -11414,6 +11437,7 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 	// Compute the expected output asset names BEFORE the run so we can resolve the
 	// created assets (UIKRetargetBatchOperation::GetNewAssets is private).
 	TArray<FString> ExpectedPaths;
+	TArray<TWeakObjectPtr<UObject>> ExpectedSources; // paired 1:1 with ExpectedPaths — which source produced each expected output
 	const FString NormalizedFolder = OutputFolder.EndsWith(TEXT("/")) ? OutputFolder.LeftChop(1) : OutputFolder;
 	for (const TWeakObjectPtr<UObject>& WeakAsset : AssetsToRetarget)
 	{
@@ -11421,6 +11445,7 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 		{
 			const FString NewName = Context.NameRule.Rename(Asset);
 			ExpectedPaths.Add(FString::Printf(TEXT("%s/%s.%s"), *NormalizedFolder, *NewName, *NewName));
+			ExpectedSources.Add(WeakAsset);
 		}
 	}
 
@@ -11434,8 +11459,19 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 		for (const FString& Expected : ExpectedPaths)
 		{
 			const FString PackagePath = Expected.Contains(TEXT(".")) ? Expected.Left(Expected.Find(TEXT("."))) : Expected;
-			if (UEditorAssetLibrary::DoesAssetExist(PackagePath) && UEditorAssetLibrary::DeleteAsset(PackagePath))
+			// Overwrite:true with no pre-existing output is a safe no-op (the DoesAssetExist guard).
+			if (UEditorAssetLibrary::DoesAssetExist(PackagePath))
 			{
+				// A FAILED delete must NOT be swallowed. If the stale output survives, the engine
+				// uniquifies the new bake to 'Name_1' while we would still report 'Name' as created
+				// and the tripwire would sample the STALE asset. Fail loudly and name the likely cause.
+				if (!UEditorAssetLibrary::DeleteAsset(PackagePath))
+				{
+					return FMonolithActionResult::Error(FString::Printf(TEXT(
+						"Could not delete existing output '%s' for overwrite — it may be open in an editor tab, "
+						"read-only, or checked out. Close it (or choose a different output folder/prefix), then retry."),
+						*PackagePath));
+				}
 				OverwrittenPaths.Add(PackagePath);
 			}
 		}
@@ -11446,26 +11482,34 @@ FMonolithActionResult FMonolithAnimationActions::HandleBatchRetargetAnimations(c
 	UIKRetargetBatchOperation* BatchOp = NewObject<UIKRetargetBatchOperation>(GetTransientPackage());
 	BatchOp->RunRetarget(Context);
 
-	// Verify created assets by loading the expected output paths.
+	// Verify created assets by loading the expected output paths. Keep each created
+	// output paired to the source that produced it (ExpectedSources[i]) so the tripwire
+	// below compares an output against its OWN source, not AssetsToRetarget[0].
 	TArray<FString> CreatedPaths;
-	for (const FString& Expected : ExpectedPaths)
+	TArray<TWeakObjectPtr<UObject>> CreatedSources; // paired 1:1 with CreatedPaths
+	for (int32 ExpIdx = 0; ExpIdx < ExpectedPaths.Num(); ++ExpIdx)
 	{
 		// Expected is "/Game/Folder/Name.Name"; LoadAssetByPath accepts the long path.
+		const FString& Expected = ExpectedPaths[ExpIdx];
 		const FString PackagePath = Expected.Contains(TEXT(".")) ? Expected.Left(Expected.Find(TEXT("."))) : Expected;
 		if (UObject* Created = FMonolithAssetUtils::LoadAssetByPath<UObject>(PackagePath))
 		{
 			CreatedPaths.Add(Created->GetPathName());
+			CreatedSources.Add(ExpectedSources[ExpIdx]);
 		}
 	}
 
 	// STATIC-BAKE TRIPWIRE: RunRetarget never errors on a mis-seeded / empty op stack —
-	// it just writes a frozen pose. Measure whether the first output actually moves; if
-	// it is frozen while the source clearly animates, the bake is wrong even though the
-	// run "succeeded". Fail loudly instead of returning a silent frozen success.
-	if (CreatedPaths.Num() > 0 && AssetsToRetarget.Num() > 0)
+	// it just writes a frozen pose. Measure whether the first created output actually
+	// moves, compared against ITS OWN source (CreatedSources[0], not AssetsToRetarget[0]).
+	// The check is partial-retarget-safe: SampleClipMaxAngularSpreadDegrees samples the
+	// output's ENTIRE bone set, so an arms-only retarget (distal bones move, spine/legs
+	// don't) is NOT flagged — only a GLOBALLY frozen output is. Fail loudly instead of
+	// returning a silent frozen success.
+	if (CreatedPaths.Num() > 0)
 	{
 		UAnimSequence* FirstOutput = FMonolithAssetUtils::LoadAssetByPath<UAnimSequence>(CreatedPaths[0]);
-		UAnimSequence* FirstSource = Cast<UAnimSequence>(AssetsToRetarget[0].Get());
+		UAnimSequence* FirstSource = Cast<UAnimSequence>(CreatedSources[0].Get());
 		if (FirstOutput && FirstSource)
 		{
 			const double OutputSpreadDeg = SampleClipMaxAngularSpreadDegrees(FirstOutput);

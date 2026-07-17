@@ -32,3 +32,29 @@ tumourlove and now unified into this single package:
 - `NiagaraMCPBridge` — 39 UFUNCTIONs across 7 classes for Niagara system access
 
 **Total: 231 original tools folded in — and vastly expanded since. Monolith today exposes 1,387 actions through 29 namespace-dispatch MCP tools.**
+
+## Fork Additions (sushiHex)
+
+This fork of `tumourlove/monolith` branches from tag **v0.20.3** and preserves the upstream
+`LICENSE` (MIT, © 2026 tumourlove) verbatim. Changes authored here, delineated from the base:
+
+### `fix/batch-retarget-preconditions`
+Hardening of `animation.batch_retarget_animations`
+(`Source/MonolithAnimation/Private/MonolithAnimationActions.cpp`):
+
+- **Overwrite access-violation fix (load-bearing).** With `overwrite:true` against existing
+  outputs, the editor crashed (`EXCEPTION_ACCESS_VIOLATION` in `IKRigEditor`). Root cause:
+  Epic's `UIKRetargetBatchOperation::OverwriteExistingAssets` force-deletes the stale output
+  package *while the batch run is still iterating* IKRigEditor's asset containers — mutating a
+  container mid-`ranged-for` (`SparseArray.h` "Container has changed during ranged-for
+  iteration" ensure) and then dereferencing freed memory. The fork deletes stale outputs
+  **before** the run and leaves `Context.bOverwriteExistingFiles = false`, so the engine never
+  takes its unsafe mid-run force-delete path.
+- **Precondition validation.** The target IK Rig's retarget root must be set; the failure
+  names the exact fix (`IKRigController.set_retarget_root`) and disambiguates it from the
+  unrelated `set_retarget_root_settings` (Pelvis-Motion op) field.
+- **Static-bake tripwire.** After the bake, the first output clip is sampled; if it is frozen
+  while the source animates, the action fails loudly instead of returning a silent "success".
+- **Docstring.** Documents that a chain *mapping* is not per-chain FK *settings*, and the
+  overwrite hazard.
+

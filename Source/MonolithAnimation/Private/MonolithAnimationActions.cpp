@@ -851,8 +851,10 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 		FMonolithActionHandler::CreateStatic(&HandleAddStateToMachine),
 		FParamSchemaBuilder()
 			.RequiredAssetPath(TEXT("asset_path"), TEXT("Animation Blueprint asset path"))
-			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name (exact, as shown in get_state_machines)"))
+			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name (exact, as shown in get_state_machines). May name a NESTED machine when parent_state is supplied."))
 			.Required(TEXT("state_name"), TEXT("string"), TEXT("Name for the new state"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state (e.g. 'Locomotion'). Optional; disambiguates when parent_state is set. Omit for a top-level machine."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds a NESTED state machine (e.g. 'Idle'). Set to target a nested machine named by machine_name; omit for a top-level machine."))
 			.Optional(TEXT("position_x"), TEXT("integer"), TEXT("Node X position (default: 200)"), TEXT("200"))
 			.Optional(TEXT("position_y"), TEXT("integer"), TEXT("Node Y position (default: 0)"), TEXT("0"))
 			.Build());
@@ -866,6 +868,8 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.RequiredAssetPath(TEXT("asset_path"), TEXT("Animation Blueprint asset path"))
 			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name (exact, as shown in get_state_machines)"))
 			.Required(TEXT("conduit_name"), TEXT("string"), TEXT("Name for the new conduit"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state. Optional; disambiguates when parent_state is set."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds a NESTED state machine named by machine_name; omit for a top-level machine."))
 			.Optional(TEXT("position_x"), TEXT("integer"), TEXT("Node X position (default: 200)"), TEXT("200"))
 			.Optional(TEXT("position_y"), TEXT("integer"), TEXT("Node Y position (default: 0)"), TEXT("0"))
 			.Build());
@@ -877,6 +881,8 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name"))
 			.Required(TEXT("from_state"), TEXT("string"), TEXT("Source state name"))
 			.Required(TEXT("to_state"), TEXT("string"), TEXT("Destination state name"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state. Optional; disambiguates when parent_state is set."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds the NESTED state machine named by machine_name; omit for a top-level machine."))
 			.Build());
 	Registry.RegisterAction(TEXT("animation"), TEXT("set_transition_rule"),
 		TEXT("Author a state machine transition's condition: a boolean variable, the sequence-player auto rule, a numeric comparison (var/Abs(var) vs constant), or a compound AND/OR expression of multiple comparison terms. Transaction-safe: rolls back on compile failure with no dirty package."),
@@ -888,6 +894,8 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Required(TEXT("to_state"), TEXT("string"), TEXT("Destination state name"))
 			.Optional(TEXT("variable_name"), TEXT("string"), TEXT("Legacy/back-compat: boolean variable name. Equivalent to rule={kind:bool, variable:<name>}. Use 'rule' for non-bool conditions."))
 			.Optional(TEXT("rule"), TEXT("object"), TEXT("Structured rule. String 'auto'/'automatic' or a bool variable name also accepted. Object forms: {kind:'bool', variable:'X'} | {kind:'auto'} | {kind:'compare', lhs:'X' or 'Abs(X)', op:'>'|'<'|'>='|'<='|'=='|'!=', rhs:<number>} | {kind:'expression', combine:'and'|'or' (default 'and'), terms:[{lhs:'X' or 'Abs(X)', op:<compare op>, rhs:<number>, abs?:bool, negate?:bool}, ...]}. The 'expression' kind folds its terms through chained BooleanAND/BooleanOR (a single term degrades to a plain compare)."))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state. Optional; disambiguates when parent_state is set."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds the NESTED state machine named by machine_name; omit for a top-level machine."))
 			.Build());
 	Registry.RegisterAction(TEXT("animation"), TEXT("get_transition_rule"),
 		TEXT("Read back a state machine transition's current rule as structured data (kind=auto/bool/compare/expression/none/custom, operands, op, rhs, comparison string; expression rules report combine + decoded terms)."),
@@ -897,6 +905,8 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name"))
 			.Required(TEXT("from_state"), TEXT("string"), TEXT("Source state name"))
 			.Required(TEXT("to_state"), TEXT("string"), TEXT("Destination state name"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state. Optional; disambiguates when parent_state is set."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds the NESTED state machine named by machine_name; omit for a top-level machine."))
 			.Build());
 
 	// State-machine editing — removal + entry re-point.
@@ -912,6 +922,8 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name"))
 			.Required(TEXT("state_name"), TEXT("string"), TEXT("State to remove"))
 			.Optional(TEXT("remove_dependent_transitions"), TEXT("bool"), TEXT("Also remove transitions into/out of this state (default: true). If false and transitions exist, the call errors."), TEXT("true"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state. Optional; disambiguates when parent_state is set."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds the NESTED state machine named by machine_name; omit for a top-level machine."))
 			.Build());
 	Registry.RegisterAction(TEXT("animation"), TEXT("set_anim_entry_state"),
 		TEXT("Re-point a state machine's entry/initial state to a different existing state. Breaks the entry "
@@ -922,6 +934,8 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.RequiredAssetPath(TEXT("asset_path"), TEXT("Animation Blueprint asset path"))
 			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name"))
 			.Required(TEXT("state_name"), TEXT("string"), TEXT("State to make the entry/initial state"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state. Optional; disambiguates when parent_state is set."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds the NESTED state machine named by machine_name; omit for a top-level machine."))
 			.Build());
 	Registry.RegisterAction(TEXT("animation"), TEXT("remove_anim_transition"),
 		TEXT("Remove the transition between two named states (directed from_state -> to_state). The transition's "
@@ -933,6 +947,8 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name"))
 			.Required(TEXT("from_state"), TEXT("string"), TEXT("Source state name"))
 			.Required(TEXT("to_state"), TEXT("string"), TEXT("Destination state name"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state. Optional; disambiguates when parent_state is set."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds the NESTED state machine named by machine_name; omit for a top-level machine."))
 			.Build());
 
 	// Wave 16 — State Machine Authoring (#13 / #14)
@@ -945,6 +961,8 @@ void FMonolithAnimationActions::RegisterActions(FMonolithToolRegistry& Registry)
 			.Optional(TEXT("graph_name"), TEXT("string"), TEXT("Target anim graph name when the ABP has multiple anim graphs (e.g. layered ABPs). Default: the first graph with an AnimationGraphSchema"))
 			.Optional(TEXT("position_x"), TEXT("integer"), TEXT("Node X position (default: 200)"), TEXT("200"))
 			.Optional(TEXT("position_y"), TEXT("integer"), TEXT("Node Y position (default: 200)"), TEXT("200"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state (e.g. 'Locomotion'). Optional; disambiguates which parent state."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): if set, the new state machine is created NESTED inside this state's inner graph (e.g. 'Idle') instead of the top-level anim graph. Populate it afterward via add_state_to_machine/add_transition/... with the same parent_graph+parent_state."))
 			.Build());
 	Registry.RegisterAction(TEXT("animation"), TEXT("build_state_machine"),
 		TEXT("Declarative state-machine builder: creates the SM then adds states, transitions, and rules in one transaction"),
@@ -2092,6 +2110,116 @@ FMonolithActionResult FMonolithAnimationActions::HandleGetSkeletalMeshInfo(const
 // ABP Graph Reading
 // ---------------------------------------------------------------------------
 
+// Fork addition (sushiHex): the display title of a state machine node (first line of the full
+// node title). Mirrors the strip-at-newline convention used throughout the state-machine ops.
+static FString GetStateMachineNodeTitle(UAnimGraphNode_StateMachine* SMNode)
+{
+	FString SMTitle = SMNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString();
+	int32 NewlineIdx = INDEX_NONE;
+	if (SMTitle.FindChar(TEXT('\n'), NewlineIdx))
+	{
+		SMTitle.LeftInline(NewlineIdx);
+	}
+	return SMTitle;
+}
+
+// Fork addition (sushiHex): recursively emit a state machine — and any state machines nested
+// inside its states' inner graphs — as JSON. Top-level machines (Depth 0) keep the original
+// shape; nested machines additionally carry parent_machine / parent_state / nesting_depth so a
+// caller can target them via the parent_graph / parent_state context params on the state ops.
+static void EmitStateMachineJson(
+	UAnimGraphNode_StateMachine* SMNode,
+	const FString& OwningGraphName,
+	const FString& ParentMachine,
+	const FString& ParentState,
+	int32 Depth,
+	TArray<TSharedPtr<FJsonValue>>& OutMachines)
+{
+	if (!SMNode) return;
+	UAnimationStateMachineGraph* SMGraph = Cast<UAnimationStateMachineGraph>(SMNode->EditorStateMachineGraph);
+	if (!SMGraph) return;
+
+	TSharedPtr<FJsonObject> MachineObj = MakeShared<FJsonObject>();
+	const FString SMName = GetStateMachineNodeTitle(SMNode);
+	MachineObj->SetStringField(TEXT("name"), SMName);
+	MachineObj->SetStringField(TEXT("graph"), OwningGraphName);
+	if (Depth > 0)
+	{
+		MachineObj->SetStringField(TEXT("parent_machine"), ParentMachine);
+		MachineObj->SetStringField(TEXT("parent_state"), ParentState);
+		MachineObj->SetNumberField(TEXT("nesting_depth"), Depth);
+	}
+
+	if (SMGraph->EntryNode)
+	{
+		for (UEdGraphPin* Pin : SMGraph->EntryNode->Pins)
+		{
+			if (Pin && Pin->Direction == EGPD_Output && Pin->LinkedTo.Num() > 0)
+			{
+				UAnimStateNode* EntryState = Cast<UAnimStateNode>(Pin->LinkedTo[0]->GetOwningNode());
+				if (EntryState)
+				{
+					MachineObj->SetStringField(TEXT("entry_state"), EntryState->GetStateName());
+				}
+			}
+		}
+	}
+
+	TArray<TSharedPtr<FJsonValue>> StatesArr;
+	TArray<TSharedPtr<FJsonValue>> TransitionsArr;
+	TArray<UAnimStateNode*> ChildStates;
+
+	for (UEdGraphNode* SMChildNode : SMGraph->Nodes)
+	{
+		if (UAnimStateNode* StateNode = Cast<UAnimStateNode>(SMChildNode))
+		{
+			TSharedPtr<FJsonObject> StateObj = MakeShared<FJsonObject>();
+			StateObj->SetStringField(TEXT("name"), StateNode->GetStateName());
+			TArray<TSharedPtr<FJsonValue>> PosArr;
+			PosArr.Add(MakeShared<FJsonValueNumber>(StateNode->NodePosX));
+			PosArr.Add(MakeShared<FJsonValueNumber>(StateNode->NodePosY));
+			StateObj->SetArrayField(TEXT("position"), PosArr);
+			StatesArr.Add(MakeShared<FJsonValueObject>(StateObj));
+			ChildStates.Add(StateNode);
+		}
+		else if (UAnimStateTransitionNode* TransNode = Cast<UAnimStateTransitionNode>(SMChildNode))
+		{
+			TSharedPtr<FJsonObject> TransObj = MakeShared<FJsonObject>();
+			UAnimStateNodeBase* PrevState = TransNode->GetPreviousState();
+			UAnimStateNodeBase* NextState = TransNode->GetNextState();
+			TransObj->SetStringField(TEXT("from"), PrevState ? PrevState->GetStateName() : TEXT("?"));
+			TransObj->SetStringField(TEXT("to"), NextState ? NextState->GetStateName() : TEXT("?"));
+			TransObj->SetStringField(TEXT("from_type"), PrevState ? (Cast<UAnimStateConduitNode>(PrevState) ? TEXT("conduit") : TEXT("state")) : TEXT("unknown"));
+			TransObj->SetStringField(TEXT("to_type"), NextState ? (Cast<UAnimStateConduitNode>(NextState) ? TEXT("conduit") : TEXT("state")) : TEXT("unknown"));
+			TransObj->SetNumberField(TEXT("cross_fade_duration"), TransNode->CrossfadeDuration);
+			TransObj->SetStringField(TEXT("blend_mode"),
+				TransNode->BlendMode == EAlphaBlendOption::Linear ? TEXT("Linear") :
+				TransNode->BlendMode == EAlphaBlendOption::Cubic ? TEXT("Cubic") : TEXT("Other"));
+			TransObj->SetBoolField(TEXT("bidirectional"), TransNode->Bidirectional);
+			TransitionsArr.Add(MakeShared<FJsonValueObject>(TransObj));
+		}
+	}
+
+	MachineObj->SetArrayField(TEXT("states"), StatesArr);
+	MachineObj->SetArrayField(TEXT("transitions"), TransitionsArr);
+	MachineObj->SetNumberField(TEXT("state_count"), StatesArr.Num());
+	MachineObj->SetNumberField(TEXT("transition_count"), TransitionsArr.Num());
+	OutMachines.Add(MakeShared<FJsonValueObject>(MachineObj));
+
+	// Recurse into each state's inner graph for nested state machines.
+	for (UAnimStateNode* StateNode : ChildStates)
+	{
+		if (!StateNode || !StateNode->BoundGraph) continue;
+		for (UEdGraphNode* InnerNode : StateNode->BoundGraph->Nodes)
+		{
+			if (UAnimGraphNode_StateMachine* NestedSM = Cast<UAnimGraphNode_StateMachine>(InnerNode))
+			{
+				EmitStateMachineJson(NestedSM, StateNode->BoundGraph->GetName(), SMName, StateNode->GetStateName(), Depth + 1, OutMachines);
+			}
+		}
+	}
+}
+
 FMonolithActionResult FMonolithAnimationActions::HandleGetStateMachines(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath = Params->GetStringField(TEXT("asset_path"));
@@ -2103,80 +2231,18 @@ FMonolithActionResult FMonolithAnimationActions::HandleGetStateMachines(const TS
 	Root->SetStringField(TEXT("asset_path"), AssetPath);
 	TArray<TSharedPtr<FJsonValue>> MachinesArr;
 
+	// Fork addition (sushiHex): recurse so state machines nested inside a state's inner graph are
+	// enumerated too (upstream reported only top-level machines). Nested entries carry
+	// parent_machine / parent_state.
 	for (UEdGraph* Graph : ABP->FunctionGraphs)
 	{
 		if (!Graph) continue;
 		for (UEdGraphNode* Node : Graph->Nodes)
 		{
-			UAnimGraphNode_StateMachine* SMNode = Cast<UAnimGraphNode_StateMachine>(Node);
-			if (!SMNode) continue;
-
-			UAnimationStateMachineGraph* SMGraph = Cast<UAnimationStateMachineGraph>(SMNode->EditorStateMachineGraph);
-			if (!SMGraph) continue;
-
-			TSharedPtr<FJsonObject> MachineObj = MakeShared<FJsonObject>();
-			FString SMName = SMNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString();
-			int32 NewlineIdx = INDEX_NONE;
-			if (SMName.FindChar(TEXT('\n'), NewlineIdx))
+			if (UAnimGraphNode_StateMachine* SMNode = Cast<UAnimGraphNode_StateMachine>(Node))
 			{
-				SMName.LeftInline(NewlineIdx);
+				EmitStateMachineJson(SMNode, Graph->GetName(), FString(), FString(), 0, MachinesArr);
 			}
-			MachineObj->SetStringField(TEXT("name"), SMName);
-			MachineObj->SetStringField(TEXT("graph"), Graph->GetName());
-
-			if (SMGraph->EntryNode)
-			{
-				for (UEdGraphPin* Pin : SMGraph->EntryNode->Pins)
-				{
-					if (Pin && Pin->Direction == EGPD_Output && Pin->LinkedTo.Num() > 0)
-					{
-						UAnimStateNode* EntryState = Cast<UAnimStateNode>(Pin->LinkedTo[0]->GetOwningNode());
-						if (EntryState)
-						{
-							MachineObj->SetStringField(TEXT("entry_state"), EntryState->GetStateName());
-						}
-					}
-				}
-			}
-
-			TArray<TSharedPtr<FJsonValue>> StatesArr;
-			TArray<TSharedPtr<FJsonValue>> TransitionsArr;
-
-			for (UEdGraphNode* SMChildNode : SMGraph->Nodes)
-			{
-				if (UAnimStateNode* StateNode = Cast<UAnimStateNode>(SMChildNode))
-				{
-					TSharedPtr<FJsonObject> StateObj = MakeShared<FJsonObject>();
-					StateObj->SetStringField(TEXT("name"), StateNode->GetStateName());
-					TArray<TSharedPtr<FJsonValue>> PosArr;
-					PosArr.Add(MakeShared<FJsonValueNumber>(StateNode->NodePosX));
-					PosArr.Add(MakeShared<FJsonValueNumber>(StateNode->NodePosY));
-					StateObj->SetArrayField(TEXT("position"), PosArr);
-					StatesArr.Add(MakeShared<FJsonValueObject>(StateObj));
-				}
-				else if (UAnimStateTransitionNode* TransNode = Cast<UAnimStateTransitionNode>(SMChildNode))
-				{
-					TSharedPtr<FJsonObject> TransObj = MakeShared<FJsonObject>();
-					UAnimStateNodeBase* PrevState = TransNode->GetPreviousState();
-					UAnimStateNodeBase* NextState = TransNode->GetNextState();
-					TransObj->SetStringField(TEXT("from"), PrevState ? PrevState->GetStateName() : TEXT("?"));
-					TransObj->SetStringField(TEXT("to"), NextState ? NextState->GetStateName() : TEXT("?"));
-					TransObj->SetStringField(TEXT("from_type"), PrevState ? (Cast<UAnimStateConduitNode>(PrevState) ? TEXT("conduit") : TEXT("state")) : TEXT("unknown"));
-					TransObj->SetStringField(TEXT("to_type"), NextState ? (Cast<UAnimStateConduitNode>(NextState) ? TEXT("conduit") : TEXT("state")) : TEXT("unknown"));
-					TransObj->SetNumberField(TEXT("cross_fade_duration"), TransNode->CrossfadeDuration);
-					TransObj->SetStringField(TEXT("blend_mode"),
-						TransNode->BlendMode == EAlphaBlendOption::Linear ? TEXT("Linear") :
-						TransNode->BlendMode == EAlphaBlendOption::Cubic ? TEXT("Cubic") : TEXT("Other"));
-					TransObj->SetBoolField(TEXT("bidirectional"), TransNode->Bidirectional);
-					TransitionsArr.Add(MakeShared<FJsonValueObject>(TransObj));
-				}
-			}
-
-			MachineObj->SetArrayField(TEXT("states"), StatesArr);
-			MachineObj->SetArrayField(TEXT("transitions"), TransitionsArr);
-			MachineObj->SetNumberField(TEXT("state_count"), StatesArr.Num());
-			MachineObj->SetNumberField(TEXT("transition_count"), TransitionsArr.Num());
-			MachinesArr.Add(MakeShared<FJsonValueObject>(MachineObj));
 		}
 	}
 
@@ -6099,13 +6165,7 @@ static UAnimationStateMachineGraph* FindStateMachineGraphByName(UAnimBlueprint* 
 			UAnimGraphNode_StateMachine* SMNode = Cast<UAnimGraphNode_StateMachine>(Node);
 			if (!SMNode) continue;
 
-			FString SMTitle = SMNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString();
-			int32 NewlineIdx = INDEX_NONE;
-			if (SMTitle.FindChar(TEXT('\n'), NewlineIdx))
-			{
-				SMTitle.LeftInline(NewlineIdx);
-			}
-			if (SMTitle == MachineName)
+			if (GetStateMachineNodeTitle(SMNode) == MachineName)
 			{
 				return Cast<UAnimationStateMachineGraph>(SMNode->EditorStateMachineGraph);
 			}
@@ -6230,6 +6290,98 @@ static UAnimStateNode* FindStateNodeByName(UAnimationStateMachineGraph* SMGraph,
 	return nullptr;
 }
 
+// ---------------------------------------------------------------------------
+// Fork addition (sushiHex) — nested state-machine resolution.
+//
+// Upstream's state ops resolve machine_name against TOP-LEVEL state machines only
+// (FindStateMachineGraphByName walks ABP->FunctionGraphs -> their direct SM nodes). A state
+// machine authored inside a state's inner graph — e.g. a turn-in-place SM nested in a
+// locomotion SM's Idle state — is therefore unreachable: the shell authors fine but cannot be
+// populated. These helpers add context-driven resolution: given the parent SM (parent_graph)
+// and the containing state (parent_state), walk into that state's inner anim graph and resolve
+// the nested SM by machine_name. Backward-compatible: with no nesting context supplied, the
+// resolution is byte-for-byte the original top-level path.
+// ---------------------------------------------------------------------------
+
+// Resolve the inner anim graph (BoundGraph) of a state named ParentState. When ParentGraph is
+// non-empty it scopes the search to that top-level state machine; otherwise every top-level
+// state machine is searched. Returns nullptr with OutError set on failure.
+static UEdGraph* ResolveParentStateInnerGraph(UAnimBlueprint* ABP, const FString& ParentGraph, const FString& ParentState, FString& OutError)
+{
+	for (UEdGraph* Graph : ABP->FunctionGraphs)
+	{
+		if (!Graph) continue;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			UAnimGraphNode_StateMachine* SMNode = Cast<UAnimGraphNode_StateMachine>(Node);
+			if (!SMNode) continue;
+			if (!ParentGraph.IsEmpty() && GetStateMachineNodeTitle(SMNode) != ParentGraph) continue;
+
+			UAnimationStateMachineGraph* SMGraph = Cast<UAnimationStateMachineGraph>(SMNode->EditorStateMachineGraph);
+			if (!SMGraph) continue;
+
+			if (UAnimStateNode* StateNode = FindStateNodeByName(SMGraph, ParentState))
+			{
+				if (!StateNode->BoundGraph)
+				{
+					OutError = FString::Printf(TEXT("Parent state '%s' has no inner graph (BoundGraph is null)"), *ParentState);
+					return nullptr;
+				}
+				return StateNode->BoundGraph;
+			}
+		}
+	}
+	OutError = ParentGraph.IsEmpty()
+		? FString::Printf(TEXT("Parent state '%s' not found in any top-level state machine"), *ParentState)
+		: FString::Printf(TEXT("Parent state '%s' not found in top-level state machine '%s'"), *ParentState, *ParentGraph);
+	return nullptr;
+}
+
+// Resolve a state machine graph by MachineName, honoring optional nesting context.
+//  - No context (ParentGraph and ParentState both empty): top-level resolution, unchanged.
+//  - Nesting context (ParentState set; ParentGraph optional to disambiguate which parent SM):
+//    locate the parent state's inner graph, then the nested SM titled MachineName within it.
+// Returns nullptr with OutError set on failure.
+static UAnimationStateMachineGraph* ResolveStateMachineGraphEx(
+	UAnimBlueprint* ABP, const FString& MachineName,
+	const FString& ParentGraph, const FString& ParentState, FString& OutError)
+{
+	if (ParentGraph.IsEmpty() && ParentState.IsEmpty())
+	{
+		UAnimationStateMachineGraph* Top = FindStateMachineGraphByName(ABP, MachineName);
+		if (!Top) OutError = FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName);
+		return Top;
+	}
+
+	if (ParentState.IsEmpty())
+	{
+		OutError = TEXT("parent_state is required alongside parent_graph to resolve a nested state machine");
+		return nullptr;
+	}
+
+	UEdGraph* InnerGraph = ResolveParentStateInnerGraph(ABP, ParentGraph, ParentState, OutError);
+	if (!InnerGraph) return nullptr;
+
+	TArray<FString> FoundTitles;
+	for (UEdGraphNode* Node : InnerGraph->Nodes)
+	{
+		UAnimGraphNode_StateMachine* SMNode = Cast<UAnimGraphNode_StateMachine>(Node);
+		if (!SMNode) continue;
+		const FString Title = GetStateMachineNodeTitle(SMNode);
+		FoundTitles.Add(Title);
+		if (Title == MachineName)
+		{
+			return Cast<UAnimationStateMachineGraph>(SMNode->EditorStateMachineGraph);
+		}
+	}
+
+	OutError = FoundTitles.Num() == 0
+		? FString::Printf(TEXT("No nested state machine found inside the inner graph of state '%s'"), *ParentState)
+		: FString::Printf(TEXT("Nested state machine '%s' not found in state '%s' (nested machines present: %s)"),
+			*MachineName, *ParentState, *FString::Join(FoundTitles, TEXT(", ")));
+	return nullptr;
+}
+
 FMonolithActionResult FMonolithAnimationActions::HandleAddStateToMachine(const TSharedPtr<FJsonObject>& Params)
 {
 	FString AssetPath   = Params->GetStringField(TEXT("asset_path"));
@@ -6248,8 +6400,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleAddStateToMachine(const T
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	UAnimationStateMachineGraph* SMGraph = FindStateMachineGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Fork addition (sushiHex): optional nesting context resolves a state machine nested
+	// inside a state's inner graph. Absent parent_graph/parent_state, resolution is top-level
+	// (unchanged). See ResolveStateMachineGraphEx.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveStateMachineGraphEx(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	// Reject duplicate state names up front
 	if (FindStateNodeByName(SMGraph, StateName))
@@ -6334,8 +6492,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleAddConduit(const TSharedP
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	UAnimationStateMachineGraph* SMGraph = FindStateMachineGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Fork addition (sushiHex): optional nesting context resolves a state machine nested
+	// inside a state's inner graph. Absent parent_graph/parent_state, resolution is top-level
+	// (unchanged). See ResolveStateMachineGraphEx.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveStateMachineGraphEx(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	// Reject name collisions against existing states AND conduits (both share the
 	// state-name namespace, since a conduit's name derives from its BoundGraph).
@@ -6413,8 +6577,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleAddTransition(const TShar
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	UAnimationStateMachineGraph* SMGraph = FindStateMachineGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Fork addition (sushiHex): optional nesting context resolves a state machine nested
+	// inside a state's inner graph. Absent parent_graph/parent_state, resolution is top-level
+	// (unchanged). See ResolveStateMachineGraphEx.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveStateMachineGraphEx(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	UAnimStateNode* FromNode = FindStateNodeByName(SMGraph, FromState);
 	if (!FromNode) return FMonolithActionResult::Error(FString::Printf(TEXT("State '%s' not found in machine '%s'"), *FromState, *MachineName));
@@ -6509,8 +6679,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleRemoveAnimState(const TSh
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	UAnimationStateMachineGraph* SMGraph = FindStateMachineGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Fork addition (sushiHex): optional nesting context resolves a state machine nested
+	// inside a state's inner graph. Absent parent_graph/parent_state, resolution is top-level
+	// (unchanged). See ResolveStateMachineGraphEx.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveStateMachineGraphEx(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	UAnimStateNode* StateNode = FindStateNodeByName(SMGraph, StateName);
 	if (!StateNode) return FMonolithActionResult::Error(FString::Printf(TEXT("State '%s' not found in machine '%s'"), *StateName, *MachineName));
@@ -6624,8 +6800,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleSetAnimEntryState(const T
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	UAnimationStateMachineGraph* SMGraph = FindStateMachineGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Fork addition (sushiHex): optional nesting context resolves a state machine nested
+	// inside a state's inner graph. Absent parent_graph/parent_state, resolution is top-level
+	// (unchanged). See ResolveStateMachineGraphEx.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveStateMachineGraphEx(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	UAnimStateEntryNode* EntryNode = FindEntryNode(SMGraph);
 	if (!EntryNode) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' has no entry node (corrupt)"), *MachineName));
@@ -6713,8 +6895,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleRemoveAnimTransition(cons
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	UAnimationStateMachineGraph* SMGraph = FindStateMachineGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Fork addition (sushiHex): optional nesting context resolves a state machine nested
+	// inside a state's inner graph. Absent parent_graph/parent_state, resolution is top-level
+	// (unchanged). See ResolveStateMachineGraphEx.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveStateMachineGraphEx(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	UAnimStateNode* FromNode = FindStateNodeByName(SMGraph, FromState);
 	if (!FromNode) return FMonolithActionResult::Error(FString::Printf(TEXT("State '%s' not found in machine '%s'"), *FromState, *MachineName));
@@ -7474,8 +7662,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleSetTransitionRule(const T
 		}
 	}
 
-	UAnimationStateMachineGraph* SMGraph = FindStateMachineGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Fork addition (sushiHex): optional nesting context resolves a state machine nested
+	// inside a state's inner graph. Absent parent_graph/parent_state, resolution is top-level
+	// (unchanged). See ResolveStateMachineGraphEx.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveStateMachineGraphEx(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	UAnimStateTransitionNode* TransNode = FindTransitionNode(SMGraph, FromState, ToState);
 	if (!TransNode)
@@ -7813,8 +8007,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleGetTransitionRule(const T
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	UAnimationStateMachineGraph* SMGraph = FindStateMachineGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Fork addition (sushiHex): optional nesting context resolves a state machine nested
+	// inside a state's inner graph. Absent parent_graph/parent_state, resolution is top-level
+	// (unchanged). See ResolveStateMachineGraphEx.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveStateMachineGraphEx(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	UAnimStateTransitionNode* TransNode = FindTransitionNode(SMGraph, FromState, ToState);
 	if (!TransNode)
@@ -8091,6 +8291,11 @@ FMonolithActionResult FMonolithAnimationActions::HandleCreateStateMachine(const 
 	FString AssetPath = Params->GetStringField(TEXT("asset_path"));
 	FString SMName    = Params->HasField(TEXT("state_machine_name")) ? Params->GetStringField(TEXT("state_machine_name")) : TEXT("New State Machine");
 	FString GraphName = Params->HasField(TEXT("graph_name")) ? Params->GetStringField(TEXT("graph_name")) : FString();
+	// Fork addition (sushiHex): when parent_state is set, the new SM is spawned into that state's
+	// inner graph (a NESTED state machine) rather than the top-level anim graph. parent_graph
+	// optionally names the parent SM to disambiguate which state.
+	FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
 
 	double TempVal;
 	int32 PosX = 200;
@@ -8101,12 +8306,23 @@ FMonolithActionResult FMonolithAnimationActions::HandleCreateStateMachine(const 
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	UEdGraph* AnimGraph = FindAnimGraph(ABP, GraphName);
-	if (!AnimGraph)
+	UEdGraph* AnimGraph = nullptr;
+	const bool bNested = !ParentState.IsEmpty();
+	if (bNested)
 	{
-		return FMonolithActionResult::Error(GraphName.IsEmpty()
-			? FString::Printf(TEXT("No anim graph (UAnimationGraphSchema) found in ABP '%s'"), *AssetPath)
-			: FString::Printf(TEXT("Anim graph '%s' not found in ABP '%s'"), *GraphName, *AssetPath));
+		FString ResolveErr;
+		AnimGraph = ResolveParentStateInnerGraph(ABP, ParentGraph, ParentState, ResolveErr);
+		if (!AnimGraph) return FMonolithActionResult::Error(ResolveErr);
+	}
+	else
+	{
+		AnimGraph = FindAnimGraph(ABP, GraphName);
+		if (!AnimGraph)
+		{
+			return FMonolithActionResult::Error(GraphName.IsEmpty()
+				? FString::Printf(TEXT("No anim graph (UAnimationGraphSchema) found in ABP '%s'"), *AssetPath)
+				: FString::Printf(TEXT("Anim graph '%s' not found in ABP '%s'"), *GraphName, *AssetPath));
+		}
 	}
 
 	GEditor->BeginTransaction(FText::FromString(TEXT("Create State Machine")));
@@ -8136,6 +8352,14 @@ FMonolithActionResult FMonolithAnimationActions::HandleCreateStateMachine(const 
 	Root->SetStringField(TEXT("anim_graph"), AnimGraph->GetName());
 	Root->SetStringField(TEXT("state_machine_name"), FinalTitle);
 	Root->SetStringField(TEXT("state_machine_graph"), SMGraph ? SMGraph->GetName() : TEXT(""));
+	Root->SetBoolField(TEXT("nested"), bNested);
+	if (bNested)
+	{
+		// Echo the nesting context the caller must pass to the state ops (add_state_to_machine,
+		// add_transition, set_transition_rule, set_anim_entry_state) to populate this machine.
+		Root->SetStringField(TEXT("parent_state"), ParentState);
+		if (!ParentGraph.IsEmpty()) Root->SetStringField(TEXT("parent_graph"), ParentGraph);
+	}
 	if (SMGraph)
 	{
 		StateMachineGraphToJson(SMGraph, Root);

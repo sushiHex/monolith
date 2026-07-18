@@ -128,9 +128,11 @@ void FMonolithAbpWriteActions::RegisterActions(FMonolithToolRegistry& Registry)
 		FMonolithActionHandler::CreateStatic(&HandleSetStateAnimation),
 		FParamSchemaBuilder()
 			.RequiredAssetPath(TEXT("asset_path"), TEXT("Animation Blueprint asset path"))
-			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name (as shown in get_state_machines)"))
+			.Required(TEXT("machine_name"), TEXT("string"), TEXT("State machine name (as shown in get_state_machines). May name a NESTED machine when parent_state is supplied."))
 			.Required(TEXT("state_name"), TEXT("string"), TEXT("State name to set animation for"))
 			.RequiredAssetPath(TEXT("anim_asset_path"), TEXT("AnimSequence or BlendSpace asset path"))
+			.Optional(TEXT("parent_graph"), TEXT("string"), TEXT("Nesting context (fork): top-level state machine containing parent_state. Optional; disambiguates when parent_state is set."))
+			.Optional(TEXT("parent_state"), TEXT("string"), TEXT("Nesting context (fork): the state whose inner graph holds the NESTED state machine named by machine_name; omit for a top-level machine."))
 			.Optional(TEXT("loop"), TEXT("bool"), TEXT("Set loop flag on the player node"), TEXT("false"))
 			.Optional(TEXT("clear_existing"), TEXT("bool"), TEXT("Remove existing animation nodes wired to the state result (default: true)"), TEXT("true"))
 			.Build());
@@ -748,6 +750,38 @@ UAnimStateNode* FindStateByName(UAnimationStateMachineGraph* SMGraph, const FStr
 }
 
 /**
+ * Fork addition (sushiHex): find a state node named StateName within SMGraph, descending into
+ * state machines nested inside each state's inner graph. Direct states are matched first, then
+ * nested machines are searched — so a state inside a nested SM (e.g. a turn-in-place SM's
+ * TIP_Neutral) is reachable by state_name for add_anim_graph_node / set_state_result_source etc.
+ * Backward-compatible: a top-level state is still found on the first pass.
+ */
+UAnimStateNode* FindStateByNameRecursive(UAnimationStateMachineGraph* SMGraph, const FString& StateName)
+{
+	if (!SMGraph) return nullptr;
+	if (UAnimStateNode* Direct = FindStateByName(SMGraph, StateName))
+	{
+		return Direct;
+	}
+	for (UEdGraphNode* Node : SMGraph->Nodes)
+	{
+		UAnimStateNode* StateNode = Cast<UAnimStateNode>(Node);
+		if (!StateNode || !StateNode->BoundGraph) continue;
+		for (UEdGraphNode* InnerNode : StateNode->BoundGraph->Nodes)
+		{
+			UAnimGraphNode_StateMachine* NestedSM = Cast<UAnimGraphNode_StateMachine>(InnerNode);
+			if (!NestedSM) continue;
+			if (UAnimStateNode* Found = FindStateByNameRecursive(
+				Cast<UAnimationStateMachineGraph>(NestedSM->EditorStateMachineGraph), StateName))
+			{
+				return Found;
+			}
+		}
+	}
+	return nullptr;
+}
+
+/**
  * Resolve the target graph from graph_name and state_name parameters.
  * - If state_name is provided, searches all state machines for that state and returns its inner graph.
  * - If graph_name is "AnimGraph", returns the top-level AnimGraph.
@@ -770,7 +804,10 @@ UEdGraph* ResolveTargetGraph(UAnimBlueprint* ABP, const FString& GraphName, cons
 				UAnimationStateMachineGraph* SMGraph = Cast<UAnimationStateMachineGraph>(SMNode->EditorStateMachineGraph);
 				if (!SMGraph) continue;
 
-				UAnimStateNode* StateNode = FindStateByName(SMGraph, StateName);
+				// Fork addition (sushiHex): recurse into nested state machines so a state living
+				// inside a nested SM (a turn-in-place SM's TIP_Neutral, etc.) is reachable by
+				// state_name — not just top-level-SM states.
+				UAnimStateNode* StateNode = FindStateByNameRecursive(SMGraph, StateName);
 				if (StateNode)
 				{
 					UAnimationStateGraph* StateGraph = Cast<UAnimationStateGraph>(StateNode->BoundGraph);
@@ -811,6 +848,79 @@ UEdGraph* ResolveTargetGraph(UAnimBlueprint* ABP, const FString& GraphName, cons
 		}
 	}
 	OutError = FString::Printf(TEXT("Graph '%s' not found. Use 'AnimGraph' for the main graph, or provide state_name to target a state's inner graph."), *GraphName);
+	return nullptr;
+}
+
+/**
+ * Fork addition (sushiHex): resolve a state machine graph by MachineName, honoring optional
+ * nesting context (ParentGraph/ParentState). Backward-compatible: with no context this is the
+ * top-level FindSMGraphByName. With ParentState set, walks into that state's inner graph (scoped
+ * to ParentGraph when given) and returns the nested SM titled MachineName. Returns nullptr with
+ * OutError set on failure.
+ */
+UAnimationStateMachineGraph* ResolveSMGraphNested(
+	UAnimBlueprint* ABP, const FString& MachineName,
+	const FString& ParentGraph, const FString& ParentState, FString& OutError)
+{
+	if (ParentGraph.IsEmpty() && ParentState.IsEmpty())
+	{
+		UAnimationStateMachineGraph* Top = FindSMGraphByName(ABP, MachineName);
+		if (!Top) OutError = FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName);
+		return Top;
+	}
+	if (ParentState.IsEmpty())
+	{
+		OutError = TEXT("parent_state is required alongside parent_graph to resolve a nested state machine");
+		return nullptr;
+	}
+
+	auto NodeTitle = [](UAnimGraphNode_StateMachine* N) -> FString
+	{
+		FString T = N->GetNodeTitle(ENodeTitleType::FullTitle).ToString();
+		int32 NL = INDEX_NONE;
+		if (T.FindChar(TEXT('\n'), NL)) T.LeftInline(NL);
+		return T;
+	};
+
+	// Locate the parent state's inner graph.
+	UEdGraph* InnerGraph = nullptr;
+	for (UEdGraph* Graph : ABP->FunctionGraphs)
+	{
+		if (!Graph) continue;
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			UAnimGraphNode_StateMachine* SMNode = Cast<UAnimGraphNode_StateMachine>(Node);
+			if (!SMNode) continue;
+			if (!ParentGraph.IsEmpty() && NodeTitle(SMNode) != ParentGraph) continue;
+			UAnimationStateMachineGraph* SMGraph = Cast<UAnimationStateMachineGraph>(SMNode->EditorStateMachineGraph);
+			if (!SMGraph) continue;
+			if (UAnimStateNode* St = FindStateByName(SMGraph, ParentState))
+			{
+				InnerGraph = St->BoundGraph;
+				break;
+			}
+		}
+		if (InnerGraph) break;
+	}
+	if (!InnerGraph)
+	{
+		OutError = ParentGraph.IsEmpty()
+			? FString::Printf(TEXT("Parent state '%s' not found in any top-level state machine"), *ParentState)
+			: FString::Printf(TEXT("Parent state '%s' not found in top-level state machine '%s'"), *ParentState, *ParentGraph);
+		return nullptr;
+	}
+
+	// Find the nested SM titled MachineName inside the parent state's inner graph.
+	for (UEdGraphNode* Node : InnerGraph->Nodes)
+	{
+		UAnimGraphNode_StateMachine* SMNode = Cast<UAnimGraphNode_StateMachine>(Node);
+		if (!SMNode) continue;
+		if (NodeTitle(SMNode) == MachineName)
+		{
+			return Cast<UAnimationStateMachineGraph>(SMNode->EditorStateMachineGraph);
+		}
+	}
+	OutError = FString::Printf(TEXT("Nested state machine '%s' not found inside state '%s'"), *MachineName, *ParentState);
 	return nullptr;
 }
 
@@ -1427,9 +1537,13 @@ FMonolithActionResult FMonolithAbpWriteActions::HandleSetStateAnimation(const TS
 	UAnimBlueprint* ABP = FMonolithAssetUtils::LoadAssetByPath<UAnimBlueprint>(AssetPath);
 	if (!ABP) return FMonolithActionResult::Error(FString::Printf(TEXT("AnimBlueprint not found: %s"), *AssetPath));
 
-	// Find the state machine and state
-	UAnimationStateMachineGraph* SMGraph = FindSMGraphByName(ABP, MachineName);
-	if (!SMGraph) return FMonolithActionResult::Error(FString::Printf(TEXT("State machine '%s' not found in ABP"), *MachineName));
+	// Find the state machine and state. Fork addition (sushiHex): optional parent_graph/parent_state
+	// resolve a NESTED state machine (inside a state's inner graph); absent them, top-level as before.
+	const FString ParentGraph = Params->HasField(TEXT("parent_graph")) ? Params->GetStringField(TEXT("parent_graph")) : FString();
+	const FString ParentState = Params->HasField(TEXT("parent_state")) ? Params->GetStringField(TEXT("parent_state")) : FString();
+	FString ResolveErr;
+	UAnimationStateMachineGraph* SMGraph = ResolveSMGraphNested(ABP, MachineName, ParentGraph, ParentState, ResolveErr);
+	if (!SMGraph) return FMonolithActionResult::Error(ResolveErr);
 
 	UAnimStateNode* StateNode = FindStateByName(SMGraph, StateName);
 	if (!StateNode) return FMonolithActionResult::Error(FString::Printf(TEXT("State '%s' not found in machine '%s'"), *StateName, *MachineName));

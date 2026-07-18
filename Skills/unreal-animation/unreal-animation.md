@@ -79,6 +79,7 @@ description: Use when inspecting or editing Unreal animation assets via Monolith
 | `remove_ik_solver` | `asset_path`, `solver_index` | Remove a solver by 0-based index (validated). Returns `removed_index`, `solver_count_after` |
 | `get_retargeter_info` | `asset_path` | Source/target rigs, chain mappings |
 | `set_retarget_chain_mapping` | `asset_path`, `auto_map`? OR `source_chain`+`target_chain` | Map chains |
+| `batch_retarget_animations` | `retargeter_path`, `source_anims`, `output_folder`, `overwrite`? | Batch-retarget source clips through a configured retargeter. `overwrite:true` safely replaces existing outputs — stale packages are pre-deleted before the run (no editor crash; a failed pre-delete on an output open in an editor tab / read-only / checked out is surfaced as an error), and the response reports `overwritten_count`. Errors up front if the target IK Rig has no retarget root (recreate via `create_ik_rig` with `pelvis_bone`), and fails loudly on a globally static (frozen) bake |
 | **Control Rig** | | |
 | `get_control_rig_info` | `asset_path`, `element_type`? | Hierarchy -- bones, controls, nulls |
 | `get_control_rig_variables` | `asset_path` | Animatable controls and BP variables |
